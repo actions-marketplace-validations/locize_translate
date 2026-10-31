@@ -61,7 +61,8 @@ This action writes translated files but leaves git to you. Pair it with a commit
           api-key: ${{ secrets.LOCIZE_API_KEY }}
 
       # Option A — commit the updated translations back to the branch
-      - uses: stefanzweifel/git-auto-commit-action@v5
+      # (the workflow needs `permissions: contents: write`)
+      - uses: stefanzweifel/git-auto-commit-action@v7
         with:
           commit_message: 'chore(i18n): update translations'
 
@@ -79,12 +80,15 @@ This action writes translated files but leaves git to you. Pair it with a commit
 
 On `pull_request` events, `command: sync` defaults to **changed-only mode**: your source-language files are diffed against the merge-base with the PR's base branch, and only the keys the PR added or modified are synced and AI-translated — not the whole project. Keys are scoped per namespace file, plural families travel together, and nothing is deleted.
 
-The only requirement: the base branch must be available in the checkout, so set `fetch-depth: 0` (the `actions/checkout` default of `1` only contains the merge commit, and the action fails with a clear message telling you so).
+The only requirement: the base branch must be available in the checkout, so set `fetch-depth: 0` (the `actions/checkout` default of `1` contains only the checked-out commit, and the action fails with a clear message telling you so).
 
 ```yaml
 name: Translate PR
 on:
   pull_request:
+
+permissions:
+  contents: write
 
 jobs:
   translate:
@@ -92,16 +96,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.head_ref }}
           fetch-depth: 0
       - uses: locize/translate@v2
         with:
           command: sync
           project-id: ${{ secrets.LOCIZE_PROJECTID }}
           api-key: ${{ secrets.LOCIZE_API_KEY }}
-      - uses: stefanzweifel/git-auto-commit-action@v5
+      - uses: stefanzweifel/git-auto-commit-action@v7
         with:
           commit_message: 'chore(i18n): translate PR changes'
 ```
+
+On `pull_request` events the checkout needs `ref: ${{ github.head_ref }}` so the commit lands on the PR branch, and the workflow needs `contents: write`. Pull requests from forks do not receive repository secrets, so this only works for branches in the same repository. A commit pushed with the default `GITHUB_TOKEN` does not start new workflow runs, so CI does not run again on the translation commit.
 
 Set `changed-only: false` to keep full-project syncs on pull requests, or `changed-only: true` to use it outside PR events too (the base branch is then auto-detected: `origin/HEAD`, `main`, `master`). With `command: localize` the option is not yet supported and the full flow runs.
 
@@ -113,6 +120,7 @@ The action runs the full flow by default, but you can scope it to match how much
 |---|---|---|
 | `localize` (default) | detect → extract → sync → auto-translate → download | Your code calls `t()` and you want the action to (re)extract keys, push them, translate, and pull results. Instrumentation is **always skipped in CI**, so already-instrumented code is fully supported — your source is never modified. |
 | `sync` | sync → auto-translate → download | Your locale files are **already extracted** (committed in the repo, or produced by an earlier step). The action skips extraction entirely — no source parsing — and just reconciles the existing files with Locize. |
+| `check` | `i18next-cli lint` + `i18next-cli status` | A pull request gate. Read-only, needs no credentials. Fails on hardcoded strings and on keys missing from the locale files; both results land in the job summary. See [Checking a pull request](#checking-a-pull-request). |
 
 **Already instrumented, only need extract + sync?** That's the default — use the [Quick start](#quick-start) workflow as-is. In CI the instrument step is skipped, your keys are extracted, and they're synced to Locize.
 
@@ -125,6 +133,23 @@ The action runs the full flow by default, but you can scope it to match how much
           project-id: ${{ secrets.LOCIZE_PROJECTID }}
           api-key: ${{ secrets.LOCIZE_API_KEY }}
 ```
+
+## Checking a pull request
+
+`command: check` runs two read-only checks and fails the step when either finds something:
+
+- `i18next-cli lint`: hardcoded strings and interpolation mismatches. With a committed baseline (`i18next-cli lint --update-baseline`), only new issues fail.
+- `i18next-cli status`: keys used in the code but missing from the locale files.
+
+Both outputs are written to the job summary. No credentials are needed:
+
+```yaml
+      - uses: locize/translate@v2
+        with:
+          command: check
+```
+
+To check against the translations on Locize instead of the committed files, run `command: sync` first in the same job.
 
 ## How it compares
 
@@ -154,9 +179,9 @@ When translations stop being throwaway and start needing to be *trusted*, the pa
 
 | Input | Required | Default | Description |
 |---|---|---|---|
-| `project-id` | ✅ | — | locize project id (use `${{ secrets.LOCIZE_PROJECTID }}`). |
-| `api-key` | ✅ | — | Write-capable locize API key (use `${{ secrets.LOCIZE_API_KEY }}`). |
-| `command` | | `localize` | Flow to run: `localize` (full: extract → sync → translate → download) or `sync` (sync → translate → download, for already-extracted repos). See [Choosing what runs](#choosing-what-runs-command). |
+| `project-id` | ✅ | — | locize project id (use `${{ secrets.LOCIZE_PROJECTID }}`). Not needed for `command: check`. |
+| `api-key` | ✅ | — | Write-capable locize API key (use `${{ secrets.LOCIZE_API_KEY }}`). Not needed for `command: check`. |
+| `command` | | `localize` | Flow to run: `localize` (full: extract → sync → translate → download) `sync` (sync → translate → download, for already-extracted repos) or `check` (lint + status, read-only). See [Choosing what runs](#choosing-what-runs-command). |
 | `working-directory` | | `.` | Directory containing your `i18next.config.{ts,js}`. |
 | `config` | | — | Explicit config file path, overriding auto-detection. |
 | `cdn-type` | | `standard` | locize CDN endpoint: `standard` or `pro`. |
